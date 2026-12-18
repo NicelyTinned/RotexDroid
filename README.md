@@ -2,7 +2,7 @@
 
 **Roblox asset customization for Android.** RotexDroid inspects locally selected Roblox APK files, browses assets under `assets/content/`, previews supported images, fonts and text/config assets, stages replacements, exports `.rotexpack` files, and builds asset-patched APK output.
 
-> **Current status: MVP 0.3.0.** The APK Patch Builder rewrites only staged files under `assets/content/`, preserves other ZIP entries, validates the selected Roblox package/version set, and signs rebuilt APKs with APK Signature Scheme v2 using a device-local Android Keystore key. It does not change DEX/code, manifests, or integrity checks.
+> **Current status: MVP 0.3.1.** The APK Patch Builder rewrites only staged files under `assets/content/`, preserves other ZIP entries, validates the selected Roblox package/version set by parsing each APK binary manifest directly (including configuration splits), and signs rebuilt APKs with APK Signature Scheme v2 using a device-local Android Keystore key. It does not change DEX/code, manifests, or integrity checks.
 
 ## What works in this MVP
 
@@ -16,7 +16,7 @@
 - Provides **Replace all fonts**, which finds `.ttf`, `.otf`, and `.ttc` assets recursively under `assets/content/` in the base APK and stages one chosen font for every match.
 - Exports staged replacements into a `.rotexpack` ZIP with a manifest. The pack can contain mixed asset types, not only textures.
 - **APK Patch Builder:** applies staged asset bytes to their exact original `assets/content/` entry paths, removes obsolete APK signature metadata, preserves untouched entries, aligns stored native libraries, and writes a v2-signed output APK.
-- For split installs, rebuilds every imported APK split with the same device-local signing identity and packages the set in a ZIP with installation notes.
+- For split installs, rebuilds every imported APK split with the same device-local signing identity and packages the set in a ZIP with installation notes. Split metadata is read from each binary `AndroidManifest.xml`; RotexDroid does not rely on `PackageManager.getPackageArchiveInfo()` for split APKs, since that archive API can return null for configuration splits.
 - Validates that selected inputs are Roblox APKs from the same package version and that exactly one base APK is selected.
 - Includes GitHub Actions workflows for building a signed RotexDroid release and generating a signing identity.
 
@@ -93,6 +93,7 @@ RotexDroid/
 │   └── generate-signature.yml
 ├── app/src/main/java/com/rotexdroid/
 │   ├── ApkAssetRepository.kt
+│   ├── AndroidManifestMetadata.kt
 │   ├── ApkModels.kt
 │   ├── MainActivity.kt
 │   ├── TexturePackExporter.kt
@@ -101,7 +102,8 @@ RotexDroid/
 │   ├── ApkSigningIdentity.kt
 │   └── WorkspaceManager.kt
 ├── app/src/test/java/com/rotexdroid/
-│   └── ApkAssetRepositoryTest.kt
+│   ├── ApkAssetRepositoryTest.kt
+│   └── AndroidManifestMetadataTest.kt
 ├── scripts/
 │   └── generate-signing-key-local.sh
 ├── app/build.gradle.kts

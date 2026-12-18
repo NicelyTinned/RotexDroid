@@ -218,7 +218,7 @@ private fun RotexDroidApp() {
                 var temporaryOutput: File? = null
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        validateRobloxPackageSet(context, parts)
+                        validateRobloxPackageSet(parts)
                         val extension = if (parts.size > 1) ".zip" else ".apk"
                         temporaryOutput = File(context.cacheDir, "rotexdroid-patched-${System.nanoTime()}$extension")
                         val identity = ApkSigningIdentity.loadOrCreate()
@@ -424,27 +424,44 @@ private fun RotexDroidApp() {
     }
 }
 
-private fun validateRobloxPackageSet(context: android.content.Context, parts: List<ApkPart>) {
+private fun validateRobloxPackageSet(parts: List<ApkPart>) {
     require(parts.isNotEmpty()) { "Import the Roblox APK files first." }
     require(parts.count { it.isBase } == 1) { "The imported package set must contain exactly one base.apk." }
-    val packageInfos = parts.map { part ->
-        @Suppress("DEPRECATION")
-        context.packageManager.getPackageArchiveInfo(part.file.absolutePath, 0)
-            ?: error("Could not read package metadata from ${part.displayName}.")
+
+    // A configuration split is not a standalone APK. Android's archive parser may return
+    // null for it, so read the binary manifest from each APK instead of calling
+    // PackageManager.getPackageArchiveInfo() on every split.
+    val metadata = parts.map { part ->
+        val parsed = runCatching { AndroidManifestMetadata.readFromApk(part.file) }
+            .getOrElse { failure ->
+                error("Could not read package metadata from ${part.displayName}: ${failure.message ?: "invalid APK manifest"}")
+            }
+        part to parsed
     }
-    val packageNames = packageInfos.map { it.packageName }.distinct()
-    require(packageNames.size == 1 && packageNames.single() == "com.roblox.client") {
-        "All selected files must belong to the same Roblox Android package (com.roblox.client)."
+
+    val baseEntry = metadata.single { it.first.isBase }
+    val baseMetadata = baseEntry.second
+    require(baseMetadata.packageName == "com.roblox.client") {
+        "The base APK is ${baseMetadata.packageName}, not the Roblox Android package (com.roblox.client)."
     }
-    val versions = packageInfos.map { info ->
-        if (Build.VERSION.SDK_INT >= 28) {
-            info.longVersionCode
-        } else {
-            @Suppress("DEPRECATION")
-            info.versionCode.toLong()
+    require(baseMetadata.splitName == null) {
+        "The selected base APK declares itself as split '${baseMetadata.splitName}'. Select the actual base.apk."
+    }
+
+    val splitNames = mutableSetOf<String>()
+    metadata.filterNot { it.first.isBase }.forEach { (part, split) ->
+        require(split.packageName == baseMetadata.packageName) {
+            "${part.displayName} belongs to ${split.packageName}, not ${baseMetadata.packageName}."
         }
-    }.distinct()
-    require(versions.size == 1) { "The imported base and split APKs have different version codes. Import matching files from the same Roblox install." }
+        require(split.versionCode == baseMetadata.versionCode) {
+            "${part.displayName} has a different version code. Import matching files from the same Roblox install."
+        }
+        val splitName = split.splitName
+            ?: error("${part.displayName} has no split name in its manifest. Select a valid Roblox split APK.")
+        require(splitNames.add(splitName)) {
+            "The split '$splitName' was selected more than once. Remove the duplicate APK."
+        }
+    }
 }
 
 private suspend fun discoverAndCopyRoblox(context: android.content.Context): List<ApkPart> {
@@ -586,7 +603,7 @@ private fun HomeScreen(
             Text(notice, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
         }
 
-        Text("MVP 0.3.0 · asset previews, bulk font replacement, APK patch builder", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("MVP 0.3.1 · split APK metadata fix, asset previews, APK patch builder", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
