@@ -2,32 +2,42 @@
 
 **Roblox asset customization for Android.** RotexDroid inspects locally selected Roblox APK files, browses assets under `assets/content/`, previews supported images, fonts and text/config assets, stages replacements, exports `.rotexpack` files, and builds asset-patched APK output.
 
-> **Current status: MVP 0.3.1.** The APK Patch Builder rewrites only staged files under `assets/content/`, preserves other ZIP entries, validates the selected Roblox package/version set by parsing each APK binary manifest directly (including configuration splits), and signs rebuilt APKs with APK Signature Scheme v2 using a device-local Android Keystore key. It does not change DEX/code, manifests, or integrity checks.
+> **Current status: 0.4.0.** The APK Patch Builder rewrites only staged files under `assets/content/`, preserves other ZIP entries, validates the selected Roblox package/version set by parsing each APK binary manifest directly (including configuration splits), and signs rebuilt APKs with APK Signature Scheme v2 using a device-local Android Keystore key. It does not change DEX/code, manifests, or integrity checks.
 
-## What works in this MVP
+## What works in 0.4.0
 
 - Detects the installed Roblox package (`com.roblox.client`) through Android `PackageManager` and attempts to copy the base APK and installed split APKs into RotexDroid's private workspace.
 - Provides a file-picker fallback for importing `base.apk` and split APK files.
-- Lists the top-level folders and files inside `assets/content/` in the base APK.
-- Navigates folders and previews common image formats (PNG, JPEG, WebP, BMP, GIF) when Android can decode them.
+- Lists the top-level folders and files inside `assets/content/` in the base APK, with global filename/path search across the full content tree.
+- Filters assets by Images, Fonts, Text, Models, Audio, or Other, and sorts listings by name or size.
+- Previews standard Android image formats (PNG, JPEG, WebP, BMP, GIF) plus custom-decoded TGA, QOI, PPM, PGM/PNM, and supported KTX/KTX2 textures.
+- **DDS preview:** decodes BC1/DXT1, BC2/DXT3, BC3/DXT5, BC4, BC5, and uncompressed RGB(A) data. BC5 previews reconstruct a normal-map blue channel for easier inspection.
 - Previews `.ttf`, `.otf`, and `.ttc` fonts using a live specimen rendered with the selected font.
-- Shows readable text for common asset/config formats such as `.txt`, `.json`, `.xml`, `.lua`, `.cfg`, `.ini`, `.fnt`, `.svg`, `.obj`, and `.mtl`.
-- Stages an individual image or font replacement.
+- Shows readable source for text/config formats such as `.txt`, `.json`, `.xml`, `.lua`, `.cfg`, `.ini`, `.fnt`, `.svg`, `.obj`, `.mtl`, `.gltf`, `.vert`, `.frag`, `.glsl`, `.md`, `.csv`, `.yaml`, `.yml`, `.toml`, `.html`, `.css`, and JavaScript/TypeScript files.
+- Shows basic container/header details for supported binary assets that do not have a raster preview, including GLB/FBX model headers and WAV audio metadata.
+- Stages individual texture or font replacements, validates the replacement extension against the destination asset, and allows an individual replacement to be undone.
 - Provides **Replace all fonts**, which finds `.ttf`, `.otf`, and `.ttc` assets recursively under `assets/content/` in the base APK and stages one chosen font for every match.
+- Displays the number of staged changes and provides a confirmation-protected **Clear all staged changes** action.
 - Exports staged replacements into a `.rotexpack` ZIP with a manifest. The pack can contain mixed asset types, not only textures.
 - **APK Patch Builder:** applies staged asset bytes to their exact original `assets/content/` entry paths, removes obsolete APK signature metadata, preserves untouched entries, aligns stored native libraries, and writes a v2-signed output APK.
 - For split installs, rebuilds every imported APK split with the same device-local signing identity and packages the set in a ZIP with installation notes. Split metadata is read from each binary `AndroidManifest.xml`; RotexDroid does not rely on `PackageManager.getPackageArchiveInfo()` for split APKs, since that archive API can return null for configuration splits.
 - Validates that selected inputs are Roblox APKs from the same package version and that exactly one base APK is selected.
 - Includes GitHub Actions workflows for building a signed RotexDroid release and generating a signing identity.
 
-## Not in this MVP
+## Not included
 
 - Installing the built APK from inside RotexDroid. The app exports the patched APK or split set for the user to install separately.
-- Rewriting executable code, app manifests, DEX files, or bypassing Roblox client integrity checks.
-- Installing modified Roblox packages.
-- Decoding proprietary Roblox texture formats that Android's image decoder cannot read.
+- Rewriting executable code, app manifests, DEX files, or changing client integrity behavior.
+- Installing modified Roblox packages or bypassing Roblox integrity checks/anti-cheat.
 - Guaranteeing that custom assets will be accepted or used by Roblox.
-- Bypassing Roblox integrity checks, anti-cheat, or other client protections.
+
+## Preview limitations
+
+- DDS support covers BC1 through BC5 and uncompressed RGB(A). BC6H, BC7, signed BC formats, and unusual legacy pixel layouts are not decoded yet; unsupported files still show their format/header details.
+- KTX/KTX2 previews currently support uncompressed 2D RGB/RGBA/BGRA data. GPU-compressed or supercompressed KTX payloads (including Basis and ASTC payloads) are not decoded.
+- OBJ/MTL/glTF/FBX files are shown as source or metadata; RotexDroid does not render interactive 3D scenes.
+- WAV files show basic metadata only; audio playback and waveform visualization are not included.
+- SVG files show their source markup rather than a rendered vector preview.
 
 ## Open in Android Studio
 
@@ -44,11 +54,12 @@ The project uses JDK 17, Android Gradle Plugin 8.8.2, Kotlin 2.0.21, and Gradle 
 2. Tap **Detect installed Roblox**. The app uses `PackageManager` to read `ApplicationInfo.sourceDir` and `splitSourceDirs`, then attempts to copy those APK files to its private workspace.
 3. If Android blocks direct reading, tap **Import APK / split APK files** and select `base.apk` plus any split APKs you have access to.
 4. Tap **Browse base APK assets**.
-5. Navigate through `assets/content/`. Open an image to preview it, open a `.ttf`/`.otf`/`.ttc` to see a font specimen, or open a supported text/config file to inspect its contents.
-6. Use **Choose replacement image** or **Choose replacement font** for individual assets. Use **Replace all fonts** at the top of the browser to apply one selected font file to every font found in the base APK content folder.
-7. Return to the home screen. Use **Export .rotexpack** to save a portable patch, or use **Build patched APK** to create an installable output.
-8. For one APK, RotexDroid saves a signed `.apk`. For a split package, it saves a ZIP containing all rebuilt APK splits and `INSTALL.txt`. Extract the ZIP and install all APKs together (for example, with Android platform-tools: `adb install-multiple *.apk`). Do not install only `base.apk` when the package uses splits.
-9. The output is signed with a new RotexDroid key. Uninstall the official Roblox app before installing the patched build. Roblox services may still reject a modified client; RotexDroid does not bypass those checks.
+5. Navigate through `assets/content/`, or use **Search all assets** to find a file anywhere in the content tree. Filter by type and sort by name or size.
+6. Open a supported image/texture to preview it (including supported DDS compression), open a `.ttf`/`.otf`/`.ttc` to see a font specimen, or open a text/config/model/audio file to inspect its source or metadata.
+7. Use **Choose replacement texture** or **Choose replacement font** for individual assets. You can undo a staged replacement from its preview. Use **Replace all fonts** to apply one selected font file to every font found in the base APK content folder. **Clear all staged changes** resets the workspace after a confirmation.
+8. Return to the home screen. Use **Export .rotexpack** to save a portable patch, or use **Build patched APK** to create an installable output.
+9. For one APK, RotexDroid saves a signed `.apk`. For a split package, it saves a ZIP containing all rebuilt APK splits and `INSTALL.txt`. Extract the ZIP and install all APKs together (for example, with Android platform-tools: `adb install-multiple *.apk`). Do not install only `base.apk` when the package uses splits.
+10. The output is signed with a new RotexDroid key. Uninstall the official Roblox app before installing the patched build. Roblox services may still reject a modified client; RotexDroid does not bypass those checks.
 
 ### APK patching and signing notes
 
@@ -93,6 +104,7 @@ RotexDroid/
 │   └── generate-signature.yml
 ├── app/src/main/java/com/rotexdroid/
 │   ├── ApkAssetRepository.kt
+│   ├── AssetPreviewDecoder.kt
 │   ├── AndroidManifestMetadata.kt
 │   ├── ApkModels.kt
 │   ├── MainActivity.kt
@@ -103,6 +115,7 @@ RotexDroid/
 │   └── WorkspaceManager.kt
 ├── app/src/test/java/com/rotexdroid/
 │   ├── ApkAssetRepositoryTest.kt
+│   ├── AssetPreviewDecoderTest.kt
 │   └── AndroidManifestMetadataTest.kt
 ├── scripts/
 │   └── generate-signing-key-local.sh

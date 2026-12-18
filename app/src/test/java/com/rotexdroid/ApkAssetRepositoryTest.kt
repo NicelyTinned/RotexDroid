@@ -32,10 +32,32 @@ class ApkAssetRepositoryTest {
     fun recognizesCommonPreviewFormats() {
         assertTrue(ApkAssetRepository.isPreviewableImage("assets/content/textures/example.PNG"))
         assertTrue(ApkAssetRepository.isPreviewableImage("assets/content/textures/example.webp"))
+        assertTrue(ApkAssetRepository.isPreviewableImage("assets/content/textures/example.dds"))
+        assertTrue(ApkAssetRepository.isPreviewableImage("assets/content/textures/example.tga"))
+        assertTrue(ApkAssetRepository.isPreviewableImage("assets/content/textures/example.ktx2"))
         assertTrue(ApkAssetRepository.isPreviewableFont("assets/content/fonts/example.ttf"))
         assertTrue(ApkAssetRepository.isPreviewableFont("assets/content/fonts/example.OTF"))
         assertTrue(ApkAssetRepository.isPreviewableText("assets/content/configs/example.json"))
         assertTrue(ApkAssetRepository.isPreviewableText("assets/content/scripts/example.lua"))
+    }
+
+    @Test
+    fun searchesAcrossFoldersAndCategorizesGameAssets() {
+        val apk = File.createTempFile("rotex-search-test", ".apk")
+        try {
+            ZipOutputStream(apk.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("assets/content/textures/sky/skybox.dds")); zip.write(byteArrayOf(1)); zip.closeEntry()
+                zip.putNextEntry(ZipEntry("assets/content/models/avatar.obj")); zip.write(byteArrayOf(2)); zip.closeEntry()
+                zip.putNextEntry(ZipEntry("assets/content/config/settings.toml")); zip.write(byteArrayOf(3)); zip.closeEntry()
+            }
+            val found = ApkAssetRepository.searchAssets(apk, "sky")
+            assertEquals(listOf("assets/content/textures/sky/skybox.dds"), found.map { it.path })
+            assertEquals("Images", ApkAssetRepository.categoryFor(found.single().path))
+            assertEquals("Models", ApkAssetRepository.categoryFor("assets/content/models/avatar.obj"))
+            assertEquals("Text", ApkAssetRepository.categoryFor("assets/content/config/settings.toml"))
+        } finally {
+            apk.delete()
+        }
     }
 
     @Test
