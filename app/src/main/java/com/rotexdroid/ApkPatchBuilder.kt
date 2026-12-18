@@ -18,25 +18,37 @@ object ApkPatchBuilder {
         parts: List<ApkPart>,
         replacements: Map<String, File>,
         output: File,
-        signing: ApkSigningCredentials
+        signing: ApkSigningCredentials,
+        deletions: Set<String> = emptySet()
     ): Result {
         require(parts.isNotEmpty()) { "Import the Roblox base APK and any required split APKs first." }
-        require(replacements.isNotEmpty()) { "Stage at least one asset replacement before building." }
+        require(replacements.isNotEmpty() || deletions.isNotEmpty()) { "Stage at least one asset change before building." }
         require(parts.count { it.isBase } == 1 || parts.size == 1) { "Select exactly one base APK along with its splits." }
-        replacements.keys.forEach(::validateAssetPath)
-        replacements.forEach { (path, file) -> require(file.isFile) { "Replacement file is missing: $path" } }
+        (replacements.keys + deletions).forEach(::validateAssetPath)
+        require(replacements.keys.intersect(deletions).isEmpty()) { "An asset cannot be changed and deleted in the same build." }
+        replacements.forEach { (path, file) -> require(file.isFile) { "Staged asset file is missing: $path" } }
 
         val matches = replacements.keys.associateWith { target ->
             parts.filter { part -> ZipFile(part.file).use { it.getEntry(target) != null } }
         }
-        val missing = matches.filterValues { it.isEmpty() }.keys
-        require(missing.isEmpty()) {
-            "These staged assets were not found in the imported APK set: ${missing.joinToString()}. Re-import the matching base/split APKs."
+        val deletionMatches = deletions.associateWith { target ->
+            parts.filter { part -> ZipFile(part.file).use { it.getEntry(target) != null } }
+        }
+        val missingDeletions = deletionMatches.filterValues { it.isEmpty() }.keys
+        require(missingDeletions.isEmpty()) {
+            "These assets marked for deletion were not found in the imported APK set: ${missingDeletions.joinToString()}"
+        }
+        val duplicatedDeletions = deletionMatches.filterValues { it.size > 1 }.keys
+        require(duplicatedDeletions.isEmpty()) {
+            "These assets occur in more than one APK split and cannot be deleted unambiguously: ${duplicatedDeletions.joinToString()}"
         }
         val duplicated = matches.filterValues { it.size > 1 }.keys
         require(duplicated.isEmpty()) {
-            "These asset paths occur in more than one APK split, so the target is ambiguous: ${duplicated.joinToString()}"
+            "These staged assets occur in more than one APK split, so the target is ambiguous: ${duplicated.joinToString()}"
         }
+        val basePart = parts.singleOrNull { it.isBase } ?: parts.single()
+        // A path absent from all imported splits is a new asset and is inserted into base.apk.
+        val additions = matches.filterValues { it.isEmpty() }.keys
 
         val workDir = File(output.parentFile ?: output.absoluteFile.parentFile, "rotex-patch-${System.nanoTime()}")
         require(workDir.mkdirs()) { "Could not create the temporary patch workspace." }
@@ -45,9 +57,11 @@ object ApkPatchBuilder {
             val usedNames = mutableSetOf<String>()
             parts.forEachIndexed { index, part ->
                 val partReplacements = replacements.filterKeys { path -> matches[path]?.singleOrNull() == part }
+                val partAdditions = if (part == basePart) additions.associateWith { replacements.getValue(it) } else emptyMap()
+                val partDeletions = deletions.filter { path -> deletionMatches[path]?.singleOrNull() == part }.toSet()
                 val unsigned = File(workDir, "part-$index-unsigned.apk")
                 val signed = File(workDir, "part-$index-signed.apk")
-                rewriteApk(part.file, unsigned, partReplacements)
+                rewriteApk(part.file, unsigned, partReplacements, partDeletions, partAdditions)
                 ApkV2Signer.sign(unsigned, signed, signing.privateKey, signing.certificate)
                 var outputName = safeApkName(part.displayName, part.isBase, index)
                 if (!usedNames.add(outputName.lowercase(Locale.ROOT))) {
@@ -78,14 +92,21 @@ object ApkPatchBuilder {
                     }
                 }
             }
-            return Result(parts.size, replacements.size, parts.size > 1)
+            return Result(parts.size, replacements.size + deletions.size, parts.size > 1)
         } finally {
             workDir.deleteRecursively()
         }
     }
 
-    private fun rewriteApk(source: File, destination: File, replacements: Map<String, File>) {
+    internal fun rewriteApk(
+        source: File,
+        destination: File,
+        replacements: Map<String, File>,
+        deletions: Set<String>,
+        additions: Map<String, File>
+    ) {
         val foundTargets = mutableSetOf<String>()
+        val foundDeletions = mutableSetOf<String>()
         ZipFile(source).use { input ->
             val counted = CountingOutputStream(FileOutputStream(destination))
             ZipOutputStream(counted).use { output ->
@@ -93,6 +114,10 @@ object ApkPatchBuilder {
                 while (entries.hasMoreElements()) {
                     val original = entries.nextElement()
                     if (original.isDirectory || isOldSignatureFile(original.name)) continue
+                    if (original.name in deletions) {
+                        foundDeletions += original.name
+                        continue
+                    }
                     val replacement = replacements[original.name]
                     val storedMetadata = if (original.method == ZipEntry.STORED) {
                         if (replacement != null) crcAndSize(replacement) else {
@@ -132,6 +157,15 @@ object ApkPatchBuilder {
                 }
                 val notFound = replacements.keys - foundTargets
                 require(notFound.isEmpty()) { "Could not apply staged replacement(s): ${notFound.joinToString()}" }
+                val missingDeletions = deletions - foundDeletions
+                require(missingDeletions.isEmpty()) { "Could not delete staged asset(s): ${missingDeletions.joinToString()}" }
+                additions.toSortedMap().forEach { (path, file) ->
+                    require(path.startsWith("assets/content/")) { "Only assets under assets/content/ can be added: $path" }
+                    val entry = ZipEntry(path).apply { method = ZipEntry.DEFLATED }
+                    output.putNextEntry(entry)
+                    file.inputStream().use { it.copyTo(output, 64 * 1024) }
+                    output.closeEntry()
+                }
             }
         }
     }

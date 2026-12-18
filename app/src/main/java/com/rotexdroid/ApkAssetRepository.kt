@@ -79,6 +79,11 @@ object ApkAssetRepository {
         }
     }
 
+    fun containsEntry(apk: File, entryPath: String): Boolean {
+        require(apk.isFile) { "APK file does not exist: ${apk.name}" }
+        return ZipFile(apk).use { it.getEntry(entryPath)?.isDirectory == false }
+    }
+
     fun readEntry(apk: File, entryPath: String): ByteArray? {
         require(apk.isFile) { "APK file does not exist: ${apk.name}" }
         ZipFile(apk).use { zip ->

@@ -46,6 +46,19 @@ object WorkspaceManager {
         }
     }
 
+    fun copyImportedAssets(context: Context, resolver: ContentResolver, uris: List<Uri>): List<Pair<String, File>> {
+        val directory = File(workspace(context), "asset-imports-${System.currentTimeMillis()}").apply { mkdirs() }
+        return uris.mapIndexedNotNull { index, uri ->
+            val displayName = queryDisplayName(resolver, uri) ?: return@mapIndexedNotNull null
+            val safeName = displayName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+            require(safeName.isNotBlank() && safeName != "." && safeName != "..") { "One selected asset has an invalid filename." }
+            val target = File(directory, "${index}_$safeName")
+            val input = resolver.openInputStream(uri) ?: return@mapIndexedNotNull null
+            input.use { source -> target.outputStream().use { destination -> source.copyTo(destination) } }
+            safeName to target
+        }
+    }
+
     fun copyReplacement(context: Context, resolver: ContentResolver, uri: Uri): File {
         val directory = File(workspace(context), "replacements-${System.currentTimeMillis()}").apply { mkdirs() }
         val originalName = queryDisplayName(resolver, uri) ?: "replacement.bin"
@@ -62,7 +75,7 @@ object WorkspaceManager {
         return output
     }
 
-    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
+    fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
                 val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)

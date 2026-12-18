@@ -30,8 +30,27 @@ object AssetPreviewDecoder {
     private val customExtensions = setOf("dds", "tga", "qoi", "ppm", "pgm", "pnm", "ktx", "ktx2")
     val IMAGE_EXTENSIONS = setOf(
         "png", "jpg", "jpeg", "webp", "bmp", "gif",
-        "dds", "tga", "qoi", "ppm", "pgm", "pnm", "ktx", "ktx2"
+        "dds", "tga", "qoi", "ppm", "pgm", "pnm", "ktx", "ktx2",
+        "astc", "basis", "pvr", "hdr", "exr", "heic", "heif", "avif", "jp2", "j2k"
     )
+
+    /** Creates a labelled-by-the-UI raw-byte visual when a real decoder is unavailable. */
+    fun createByteVisualization(bytes: ByteArray): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val maxBytes = 65_536
+        val sampleSize = minOf(bytes.size, maxBytes)
+        val width = minOf(256, sampleSize)
+        val height = ((sampleSize + width - 1) / width).coerceAtLeast(1)
+        val pixels = IntArray(width * height)
+        for (index in pixels.indices) {
+            val offset = (index * sampleSize / pixels.size).coerceAtMost(sampleSize - 1)
+            val r = bytes[offset].toInt() and 0xff
+            val g = bytes[(offset + 1).coerceAtMost(sampleSize - 1)].toInt() and 0xff
+            val b = bytes[(offset + 2).coerceAtMost(sampleSize - 1)].toInt() and 0xff
+            pixels[index] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
 
     fun decodeBitmap(bytes: ByteArray, path: String): Bitmap? {
         val ext = extension(path)
