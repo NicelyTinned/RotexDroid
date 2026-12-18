@@ -47,11 +47,15 @@ object ApkV2Signer {
             require(updatedCentralDirectoryOffset <= 0xffffffffL) { "The patched APK is too large for classic ZIP offsets." }
             putUint32(patchedEocd, 16, updatedCentralDirectoryOffset)
 
+            // Per the APK Signature Scheme v2 spec, the digest covers the EOCD with its central
+            // directory offset still pointing at the start of the signing block (i.e. the ORIGINAL
+            // central directory offset). Verifiers substitute that value before hashing, so the
+            // shifted offset in patchedEocd must only be written to the output file, never hashed.
             val contentDigest = computeContentDigest(
                 input,
                 centralDirectoryOffset,
                 eocdOffset,
-                patchedEocd
+                eocd
             )
             val signedData = buildSignedData(certificateBytes, contentDigest)
             val signer = Signature.getInstance("SHA256withRSA")
