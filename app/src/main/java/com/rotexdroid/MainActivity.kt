@@ -2,6 +2,7 @@ package com.rotexdroid
 
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -53,6 +54,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -86,7 +89,11 @@ private fun RotexDroidApp() {
     var currentFolder by remember { mutableStateOf("") }
     var selectedAsset by remember { mutableStateOf<String?>(null) }
     var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var previewTypeface by remember { mutableStateOf<Typeface?>(null) }
+    var previewText by remember { mutableStateOf<String?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
+    var pendingFontTargets by remember { mutableStateOf<List<String>>(emptyList()) }
+    var patchOutputName by remember { mutableStateOf("RotexDroid-patched.apk") }
 
     val basePart = parts.firstOrNull { it.isBase } ?: parts.firstOrNull()
 
@@ -115,7 +122,7 @@ private fun RotexDroidApp() {
         }
     }
 
-    val importTexture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val importAssetReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         val targetAsset = selectedAsset
         if (uri != null && targetAsset != null) {
             scope.launch {
@@ -123,20 +130,63 @@ private fun RotexDroidApp() {
                 try {
                     val copied = withContext(Dispatchers.IO) {
                         val file = WorkspaceManager.copyReplacement(context, context.contentResolver, uri)
-                        val bitmap = file.inputStream().use { stream -> BitmapFactory.decodeStream(stream) }
-                        require(bitmap != null) { "The selected file is not a supported Android image." }
+                        when {
+                            ApkAssetRepository.isPreviewableImage(targetAsset) -> {
+                                val bitmap = file.inputStream().use { stream -> BitmapFactory.decodeStream(stream) }
+                                require(bitmap != null) { "The selected file is not a supported Android image." }
+                            }
+                            ApkAssetRepository.isPreviewableFont(targetAsset) -> {
+                                Typeface.createFromFile(file)
+                            }
+                            else -> error("This asset type cannot be replaced from the current editor.")
+                        }
                         file
                     }
                     replacements = replacements + (targetAsset to copied)
-                    previewBytes = withContext(Dispatchers.IO) { copied.readBytes() }
+                    val replacementData = withContext(Dispatchers.IO) { copied.readBytes() }
+                    previewBytes = replacementData
+                    previewTypeface = if (ApkAssetRepository.isPreviewableFont(targetAsset)) {
+                        withContext(Dispatchers.IO) { Typeface.createFromFile(copied) }
+                    } else null
+                    previewText = if (ApkAssetRepository.isPreviewableText(targetAsset)) {
+                        String(replacementData, Charsets.UTF_8).take(16_000)
+                    } else null
                     previewError = null
                     notice = "Replacement staged for ${targetAsset.substringAfterLast('/')}"
                 } catch (error: Exception) {
-                    notice = "Could not use that image: ${error.message ?: error.javaClass.simpleName}"
+                    notice = "Could not use that replacement: ${error.message ?: error.javaClass.simpleName}"
                 } finally {
                     busy = false
                 }
             }
+        }
+    }
+
+    val importFonts = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val targets = pendingFontTargets
+        if (uri != null && targets.isNotEmpty()) {
+            scope.launch {
+                busy = true
+                try {
+                    val fontFile = withContext(Dispatchers.IO) {
+                        val file = WorkspaceManager.copyReplacement(context, context.contentResolver, uri)
+                        require(ApkAssetRepository.FONT_EXTENSIONS.contains(file.extension.lowercase())) {
+                            "Choose a .ttf, .otf, or .ttc font file."
+                        }
+                        Typeface.createFromFile(file)
+                        file
+                    }
+                    replacements = replacements + targets.associateWith { fontFile }
+                    notice = "Applied ${fontFile.name} to ${targets.size} font asset(s). Export the pack to save the changes."
+                } catch (error: Exception) {
+                    notice = "Bulk font replacement failed: ${error.message ?: error.javaClass.simpleName}"
+                } finally {
+                    pendingFontTargets = emptyList()
+                    busy = false
+                }
+            }
+        } else {
+            pendingFontTargets = emptyList()
         }
     }
 
@@ -150,10 +200,46 @@ private fun RotexDroidApp() {
                             ?: error("Android could not create the selected output file.")
                         output.use { TexturePackExporter.write(it, replacements) }
                     }
-                    notice = "Texture pack exported successfully."
+                    notice = "Asset pack exported successfully."
                 } catch (error: Exception) {
                     notice = "Export failed: ${error.message ?: error.javaClass.simpleName}"
                 } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    val buildPatchedApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                busy = true
+                notice = "Building and signing the patched APK package…"
+                var temporaryOutput: File? = null
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        validateRobloxPackageSet(context, parts)
+                        val extension = if (parts.size > 1) ".zip" else ".apk"
+                        temporaryOutput = File(context.cacheDir, "rotexdroid-patched-${System.nanoTime()}$extension")
+                        val identity = ApkSigningIdentity.loadOrCreate()
+                        ApkPatchBuilder.build(parts, replacements, requireNotNull(temporaryOutput), identity)
+                    }
+                    withContext(Dispatchers.IO) {
+                        val destination = context.contentResolver.openOutputStream(uri)
+                            ?: error("Android could not create the selected output file.")
+                        destination.use { output ->
+                            requireNotNull(temporaryOutput).inputStream().use { it.copyTo(output, 128 * 1024) }
+                        }
+                    }
+                    notice = if (result.isSplitPackage) {
+                        "Built and signed ${result.patchedApkCount} APK splits with ${result.patchedAssetCount} asset replacement(s). Extract the ZIP and install all APKs together."
+                    } else {
+                        "Built and signed the patched APK with ${result.patchedAssetCount} asset replacement(s). Uninstall the official Roblox app before installing this differently signed build."
+                    }
+                } catch (error: Exception) {
+                    notice = "APK build failed: ${error.message ?: error.javaClass.simpleName}"
+                } finally {
+                    temporaryOutput?.delete()
                     busy = false
                 }
             }
@@ -167,19 +253,46 @@ private fun RotexDroidApp() {
             replacements = replacements,
             onFolderChange = { currentFolder = it },
             onBack = { browserOpen = false },
+            onReplaceAllFonts = { fontTargets ->
+                if (fontTargets.isEmpty()) {
+                    notice = "No .ttf, .otf, or .ttc font files were found in assets/content/."
+                } else {
+                    pendingFontTargets = fontTargets
+                    importFonts.launch(arrayOf("font/ttf", "font/otf", "application/octet-stream", "*/*"))
+                }
+            },
             onAssetClick = { assetPath ->
                 selectedAsset = assetPath
                 previewBytes = null
+                previewTypeface = null
+                previewText = null
                 previewError = null
                 scope.launch {
                     busy = true
                     try {
                         val replacement = replacements[assetPath]
-                        val bytes = withContext(Dispatchers.IO) {
-                            replacement?.readBytes() ?: ApkAssetRepository.readEntry(basePart.file, assetPath)
+                        val preview = withContext(Dispatchers.IO) {
+                            val bytes = replacement?.readBytes() ?: ApkAssetRepository.readEntry(basePart.file, assetPath)
+                            val font = if (bytes != null && ApkAssetRepository.isPreviewableFont(assetPath)) {
+                                runCatching {
+                                    val extension = assetPath.substringAfterLast('.', "ttf")
+                                    val temp = File(context.cacheDir, "font-preview-${System.nanoTime()}.$extension")
+                                    temp.writeBytes(bytes)
+                                    Typeface.createFromFile(temp)
+                                }.getOrNull()
+                            } else null
+                            val text = if (bytes != null && ApkAssetRepository.isPreviewableText(assetPath)) {
+                                String(bytes, Charsets.UTF_8).take(16_000)
+                            } else null
+                            Triple(bytes, font, text)
                         }
-                        previewBytes = bytes
-                        if (bytes == null) previewError = "This entry could not be read."
+                        previewBytes = preview.first
+                        previewTypeface = preview.second
+                        previewText = preview.third
+                        if (preview.first == null) previewError = "This entry could not be read."
+                        else if (ApkAssetRepository.isPreviewableFont(assetPath) && preview.second == null) {
+                            previewError = "Android could not load this font file. It may be unsupported or damaged."
+                        }
                     } catch (error: Exception) {
                         previewError = error.message ?: "Preview unavailable."
                     } finally {
@@ -218,14 +331,18 @@ private fun RotexDroidApp() {
                     browserOpen = true
                 }
             },
-            onExport = { exportPack.launch("RotexDroid-texture-pack.rotexpack") }
+            onExport = { exportPack.launch("RotexDroid-asset-pack.rotexpack") },
+            onBuildPatch = {
+                patchOutputName = if (parts.size > 1) "RotexDroid-patched-split-set.zip" else "RotexDroid-patched.apk"
+                buildPatchedApk.launch(patchOutputName)
+            }
         )
     }
 
     if (selectedAsset != null) {
         val assetPath = selectedAsset!!
         Dialog(
-            onDismissRequest = { selectedAsset = null; previewBytes = null; previewError = null },
+            onDismissRequest = { selectedAsset = null; previewBytes = null; previewTypeface = null; previewText = null; previewError = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Card(
@@ -245,30 +362,89 @@ private fun RotexDroidApp() {
                             modifier = Modifier.fillMaxWidth().sizeIn(maxHeight = 320.dp),
                             contentScale = ContentScale.Fit
                         )
+                    } else if (previewTypeface != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(250.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Font specimen", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "Aa Bb Cc Dd Ee Ff Gg\nHh Ii Jj Kk Ll Mm Nn\n0123456789  !?@#&",
+                                fontFamily = FontFamily(previewTypeface!!),
+                                fontSize = 28.sp,
+                                lineHeight = 38.sp
+                            )
+                            Text("The quick brown fox jumps over the lazy dog.", fontFamily = FontFamily(previewTypeface!!), fontSize = 20.sp)
+                        }
+                    } else if (previewText != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(250.dp).verticalScroll(rememberScrollState())
+                        ) {
+                            Text(previewText!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
                     } else if (previewError != null) {
                         Text(previewError!!, color = MaterialTheme.colorScheme.error)
-                    } else if (!ApkAssetRepository.isPreviewableImage(assetPath)) {
-                        Text("This file format is not previewable in this MVP. Texture replacement is limited to supported image files.")
+                    } else if (bytes != null) {
+                        Text("${formatBytes(bytes.size.toLong())} · ${assetPath.substringAfterLast('.', "unknown").uppercase()} file", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("This is a binary asset. RotexDroid can inspect its file details, but does not decode this format yet.")
                     } else {
                         Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
                     }
-                    val supported = ApkAssetRepository.isPreviewableImage(assetPath)
+                    val supported = ApkAssetRepository.isPreviewableImage(assetPath) || ApkAssetRepository.isPreviewableFont(assetPath)
                     if (supported) {
                         Button(
-                            onClick = { importTexture.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*")) },
+                            onClick = {
+                                if (ApkAssetRepository.isPreviewableFont(assetPath)) {
+                                    importAssetReplacement.launch(arrayOf("font/ttf", "font/otf", "application/octet-stream", "*/*"))
+                                } else {
+                                    importAssetReplacement.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*"))
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !busy
-                        ) { Text(if (replacements.containsKey(assetPath)) "Replace staged image" else "Choose replacement image") }
+                        ) {
+                            Text(
+                                when {
+                                    ApkAssetRepository.isPreviewableFont(assetPath) && replacements.containsKey(assetPath) -> "Replace staged font"
+                                    ApkAssetRepository.isPreviewableFont(assetPath) -> "Choose replacement font"
+                                    replacements.containsKey(assetPath) -> "Replace staged image"
+                                    else -> "Choose replacement image"
+                                }
+                            )
+                        }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { selectedAsset = null; previewBytes = null; previewError = null }) { Text("Close") }
+                        TextButton(onClick = { selectedAsset = null; previewBytes = null; previewTypeface = null; previewText = null; previewError = null }) { Text("Close") }
                     }
                 }
             }
         }
     }
+}
+
+private fun validateRobloxPackageSet(context: android.content.Context, parts: List<ApkPart>) {
+    require(parts.isNotEmpty()) { "Import the Roblox APK files first." }
+    require(parts.count { it.isBase } == 1) { "The imported package set must contain exactly one base.apk." }
+    val packageInfos = parts.map { part ->
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageArchiveInfo(part.file.absolutePath, 0)
+            ?: error("Could not read package metadata from ${part.displayName}.")
+    }
+    val packageNames = packageInfos.map { it.packageName }.distinct()
+    require(packageNames.size == 1 && packageNames.single() == "com.roblox.client") {
+        "All selected files must belong to the same Roblox Android package (com.roblox.client)."
+    }
+    val versions = packageInfos.map { info ->
+        if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }.distinct()
+    require(versions.size == 1) { "The imported base and split APKs have different version codes. Import matching files from the same Roblox install." }
 }
 
 private suspend fun discoverAndCopyRoblox(context: android.content.Context): List<ApkPart> {
@@ -323,7 +499,8 @@ private fun HomeScreen(
     onDetect: () -> Unit,
     onImport: () -> Unit,
     onBrowse: () -> Unit,
-    onExport: () -> Unit
+    onExport: () -> Unit,
+    onBuildPatch: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -374,7 +551,30 @@ private fun HomeScreen(
 
         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Texture pack", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("APK Patch Builder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Replaces staged files at their original assets/content/ paths, rebuilds the APK, and signs it with a RotexDroid key stored on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onBuildPatch,
+                    enabled = parts.isNotEmpty() && replacementsCount > 0 && !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (parts.size > 1) "Build patched split APK set" else "Build patched APK")
+                }
+                Text(
+                    "The signature will differ from the official app. The official Roblox install must be removed first. This builder changes assets only; it does not alter executable code or bypass client integrity checks. Keep RotexDroid installed to retain its device-local signing key.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Asset pack", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("$replacementsCount replacement(s) staged", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(onClick = onExport, enabled = replacementsCount > 0 && !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Export .rotexpack")
@@ -386,7 +586,7 @@ private fun HomeScreen(
             Text(notice, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
         }
 
-        Text("MVP 0.1.0 · asset inspection and texture-pack export", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("MVP 0.3.0 · asset previews, bulk font replacement, APK patch builder", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -397,11 +597,26 @@ private fun AssetBrowserScreen(
     replacements: Map<String, File>,
     onFolderChange: (String) -> Unit,
     onBack: () -> Unit,
+    onReplaceAllFonts: (List<String>) -> Unit,
     onAssetClick: (String) -> Unit
 ) {
     var nodes by remember(part.file, folder) { mutableStateOf<List<AssetNode>>(emptyList()) }
     var error by remember(part.file, folder) { mutableStateOf<String?>(null) }
     var loading by remember(part.file, folder) { mutableStateOf(true) }
+    var fontAssetPaths by remember(part.file) { mutableStateOf<List<String>>(emptyList()) }
+    var fontScanError by remember(part.file) { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(part.file) {
+        try {
+            fontAssetPaths = withContext(Dispatchers.IO) {
+                ApkAssetRepository.findAssetsByExtensions(part.file, ApkAssetRepository.FONT_EXTENSIONS)
+            }
+            fontScanError = null
+        } catch (failure: Exception) {
+            fontAssetPaths = emptyList()
+            fontScanError = failure.message ?: "Could not scan font assets."
+        }
+    }
 
     androidx.compose.runtime.LaunchedEffect(part.file, folder) {
         loading = true
@@ -428,6 +643,26 @@ private fun AssetBrowserScreen(
         if (folder.isNotEmpty()) {
             OutlinedButton(onClick = { onFolderChange(folder.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }) }) {
                 Text("↑ Parent folder")
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Font tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    fontScanError ?: "${fontAssetPaths.size} font file(s) found in the base APK's assets/content/ folder (.ttf, .otf, .ttc).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (fontScanError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = { onReplaceAllFonts(fontAssetPaths) },
+                    enabled = fontAssetPaths.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Replace all fonts") }
+                Text(
+                    "Uses one selected font file for every discovered font asset. You can still replace individual fonts separately.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         when {

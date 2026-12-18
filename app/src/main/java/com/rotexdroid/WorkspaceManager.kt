@@ -48,8 +48,14 @@ object WorkspaceManager {
 
     fun copyReplacement(context: Context, resolver: ContentResolver, uri: Uri): File {
         val directory = File(workspace(context), "replacements-${System.currentTimeMillis()}").apply { mkdirs() }
-        val output = File(directory, "replacement-${System.currentTimeMillis()}.img")
-        val input = resolver.openInputStream(uri) ?: error("Could not open the selected image.")
+        val originalName = queryDisplayName(resolver, uri) ?: "replacement.bin"
+        val extension = originalName.substringAfterLast('.', "bin")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .take(12)
+            .ifBlank { "bin" }
+        val output = File(directory, "replacement-${System.currentTimeMillis()}.$extension")
+        val input = resolver.openInputStream(uri) ?: error("Could not open the selected replacement file.")
         input.use { source ->
             output.outputStream().use { destinationStream -> source.copyTo(destinationStream) }
         }

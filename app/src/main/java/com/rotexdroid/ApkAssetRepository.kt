@@ -6,6 +6,12 @@ import java.util.zip.ZipFile
 /** Reads the ZIP container inside an APK without extracting its full contents. */
 object ApkAssetRepository {
     private const val CONTENT_ROOT = "assets/content/"
+    val FONT_EXTENSIONS = setOf("ttf", "otf", "ttc")
+    private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")
+    private val TEXT_EXTENSIONS = setOf(
+        "txt", "json", "xml", "lua", "cfg", "ini", "conf", "properties",
+        "fnt", "svg", "obj", "mtl", "vert", "frag", "glsl", "md", "csv", "yaml", "yml"
+    )
 
     fun listNodes(apk: File, relativeFolder: String = ""): List<AssetNode> {
         require(apk.isFile) { "APK file does not exist: ${apk.name}" }
@@ -57,8 +63,35 @@ object ApkAssetRepository {
         }
     }
 
+    /** Finds matching files anywhere under assets/content/, not just in the open folder. */
+    fun findAssetsByExtensions(apk: File, extensions: Set<String>): List<String> {
+        require(apk.isFile) { "APK file does not exist: ${apk.name}" }
+        val normalized = extensions.map { it.trimStart('.').lowercase() }.toSet()
+        if (normalized.isEmpty()) return emptyList()
+
+        return ZipFile(apk).use { zip ->
+            val entries = zip.entries()
+            buildList {
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || !entry.name.startsWith(CONTENT_ROOT)) continue
+                    val extension = entry.name.substringAfterLast('.', "").lowercase()
+                    if (extension in normalized) add(entry.name)
+                }
+            }.sorted()
+        }
+    }
+
     fun isPreviewableImage(path: String): Boolean {
         val extension = path.substringAfterLast('.', "").lowercase()
-        return extension in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")
+        return extension in IMAGE_EXTENSIONS
+    }
+
+    fun isPreviewableFont(path: String): Boolean {
+        return path.substringAfterLast('.', "").lowercase() in FONT_EXTENSIONS
+    }
+
+    fun isPreviewableText(path: String): Boolean {
+        return path.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
     }
 }

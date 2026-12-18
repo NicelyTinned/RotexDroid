@@ -7,12 +7,12 @@ import java.util.zip.ZipOutputStream
 
 object TexturePackExporter {
     fun write(output: OutputStream, replacements: Map<String, File>) {
-        require(replacements.isNotEmpty()) { "There are no texture replacements to export." }
+        require(replacements.isNotEmpty()) { "There are no asset replacements to export." }
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.txt"))
             val manifest = buildString {
-                appendLine("RotexDroid texture pack")
-                appendLine("Format: 1")
+                appendLine("RotexDroid asset pack")
+                appendLine("Format: 2")
                 appendLine("Note: paths refer to entries in assets/content/ of the source APK.")
                 appendLine()
                 replacements.keys.sorted().forEach(::appendLine)
