@@ -1,0 +1,18 @@
+# Android / Gradle
+.gradle/
+.idea/
+local.properties
+**/build/
+*.iml
+
+# Signing material - NEVER commit these files
+*.jks
+*.keystore
+*.p12
+signing-setup/
+ANDROID_KEYSTORE_BASE64.txt
+ANDROID_KEYSTORE_PASSWORD.txt
+
+# OS
+.DS_Store
+Thumbs.db

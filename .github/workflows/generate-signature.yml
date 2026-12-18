@@ -1,0 +1,58 @@
+name: Generate RotexDroid signing identity
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    name: Generate signing material
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate PKCS12 keystore and one-time setup bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p signing-setup
+          PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair \
+            -keystore signing-setup/rotexdroid-release.p12 \
+            -storetype PKCS12 \
+            -storepass "$PASSWORD" \
+            -keypass "$PASSWORD" \
+            -alias rotexdroid \
+            -keyalg RSA \
+            -keysize 3072 \
+            -validity 10000 \
+            -dname "CN=RotexDroid Release,O=RotexDroid,C=US" \
+            -noprompt
+          base64 -w 0 signing-setup/rotexdroid-release.p12 > signing-setup/ANDROID_KEYSTORE_BASE64.txt
+          printf '%s' "$PASSWORD" > signing-setup/ANDROID_KEYSTORE_PASSWORD.txt
+          cat > signing-setup/README.txt <<'EOF'
+          SENSITIVE ONE-TIME SIGNING SETUP
+
+          This folder contains the private release signing key and its password.
+          Keep it private. Do not commit it, share it, or publish it.
+
+          Add the contents of ANDROID_KEYSTORE_BASE64.txt as the repository secret:
+            ANDROID_KEYSTORE_BASE64
+
+          Add the contents of ANDROID_KEYSTORE_PASSWORD.txt as the repository secret:
+            ANDROID_KEYSTORE_PASSWORD
+
+          The signing alias is fixed to: rotexdroid
+          The key password is the same as the keystore password.
+
+          After securely storing the two GitHub secrets, delete this downloaded
+          bundle and remove the temporary Actions artifact/run. Losing the
+          keystore means future app updates cannot use this signing identity.
+          EOF
+      - name: Upload one-time signing setup bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: rotexdroid-signing-setup-ONE-TIME-PRIVATE
+          path: signing-setup/
+          if-no-files-found: error
+          retention-days: 1
